@@ -1,6 +1,12 @@
+import contextlib
+import io
+import os
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -63,6 +69,50 @@ class BuildDiffTest(unittest.TestCase):
         diff, skipped = review.build_diff(DIFF + big, 500)
         self.assertNotIn("a/a.py", diff)
         self.assertIn("a.py（差分の上限を超えたため）", skipped)
+
+
+class RequestFailedTest(unittest.TestCase):
+    def test_keeps_status(self):
+        error = urllib.error.HTTPError("https://example.invalid", 406, "Not Acceptable", {}, io.BytesIO(b"too_large"))
+        with mock.patch.object(review.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(review.RequestFailed) as caught:
+                review.request("GET", "https://example.invalid", {})
+        self.assertEqual(caught.exception.status, 406)
+        # 捕まえなければ、これまでどおり SystemExit として止まる
+        self.assertIsInstance(caught.exception, SystemExit)
+
+
+class TooLargeDiffTest(unittest.TestCase):
+    """差分の取得が 406 のときは、レビューせずにその旨をサマリーに書いて 0 で終える。"""
+
+    def run_main(self, diff_status: int):
+        calls = []
+
+        def fake_request(method, url, headers, body=None, retries=3):
+            calls.append((method, headers.get("Accept")))
+            if headers.get("Accept") == "application/vnd.github.diff":
+                raise review.RequestFailed(f"{method} {url} が失敗した（HTTP {diff_status}）", diff_status)
+            return {"title": "t", "body": "", "base": {"ref": "main"}, "head": {"sha": "abc"}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            env = {"GITHUB_TOKEN": "x", "REPO": "o/r", "PR_NUMBER": "1", "GITHUB_STEP_SUMMARY": str(summary), "TARGET_DIR": tmp}
+            with mock.patch.dict(os.environ, env), mock.patch.object(review, "request", side_effect=fake_request), \
+                    mock.patch.object(sys, "argv", ["review.py"]), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = review.main()
+            text = summary.read_text() if summary.exists() else ""
+        return code, text, calls
+
+    def test_406_writes_summary_and_exits_0(self):
+        code, text, calls = self.run_main(406)
+        self.assertEqual(code, 0)
+        self.assertIn("差分が大きすぎて", text)
+        self.assertNotIn("POST", [method for method, _ in calls])
+
+    def test_other_errors_still_fail(self):
+        with self.assertRaises(SystemExit):
+            self.run_main(404)
 
 
 if __name__ == "__main__":

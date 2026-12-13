@@ -58,6 +58,14 @@ COMMENT_LIMIT = 4_000
 # ---------- HTTP ----------
 
 
+class RequestFailed(SystemExit):
+    """HTTP の要求の失敗。捕まえなければ SystemExit として止まり、呼び出し側は status で扱いを分けられる。"""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 def request(method: str, url: str, headers: dict, body: dict | None = None, retries: int = 3):
     data = json.dumps(body).encode() if body is not None else None
     for attempt in range(retries + 1):
@@ -75,7 +83,7 @@ def request(method: str, url: str, headers: dict, body: dict | None = None, retr
                 print(f"HTTP {e.code}。{wait}秒待って再試行する", file=sys.stderr)
                 time.sleep(wait)
                 continue
-            raise SystemExit(f"{method} {url} が失敗した（HTTP {e.code}）：{detail}")
+            raise RequestFailed(f"{method} {url} が失敗した（HTTP {e.code}）：{detail}", e.code)
     raise SystemExit("到達しない")
 
 
@@ -263,7 +271,16 @@ def main() -> int:
         token, repo, number = os.environ["GITHUB_TOKEN"], os.environ["REPO"], os.environ["PR_NUMBER"]
         gh = GitHub(token, repo)
         pr = gh.get(f"/pulls/{number}")
-        raw_diff = gh.get(f"/pulls/{number}", accept="application/vnd.github.diff")
+        try:
+            raw_diff = gh.get(f"/pulls/{number}", accept="application/vnd.github.diff")
+        except RequestFailed as e:
+            # 変更ファイルが300を超えるなど、差分が大きすぎると GitHub は diff 形式を 406 で断る
+            if e.status != 406:
+                raise
+            print(e, file=sys.stderr)
+            print("差分が大きすぎて GitHub から取得できないため、レビューしない")
+            write_summary("差分が大きすぎて GitHub から取得できなかった（HTTP 406）ため、レビューしなかった。")
+            return 0
         reviews = gh.get_all(f"/pulls/{number}/reviews")
         previous = [r for r in reviews if MARKER in (r.get("body") or "")]
         discussion = [c for c in gh.get_all(f"/issues/{number}/comments") if MARKER not in (c.get("body") or "")]
