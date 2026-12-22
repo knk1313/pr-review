@@ -6,7 +6,7 @@ PRを開くたびに、差分をClaudeにレビューさせ、PRに1件のレビ
 
 - 公式のClaude Code GitHub Actionではなく、Messages APIを直接呼ぶ。Claude MaxやTeamのプランに付く毎月のAPIクレジットを、レビューに充てられる
 - 対象のリポジトリの`REVIEW.md`、`AGENTS.md`、`CLAUDE.md`を、何を問題とみなすかの基準として読む。`REVIEW.md`は、[repo-kit](https://github.com/knk1313/repo-kit)の`setup`で置ける。`REVIEW.md`がないときは、[既定の基準](prompts/default-review.md)を使う
-- 指摘は「重要」「細かい」「既存」に分け、`ファイル:行`を付けて、10件までにまとめる
+- 指摘には、重大度（直す必要あり、Optional、Nit、FYI）、確度、観点、`ファイル:行`、直し案を付け、10件までにまとめる。変更より前からある問題は挙げない
 - 前のレビューと、PRの会話にある人間のコメントも渡す。作者が理由を添えて閉じた指摘は繰り返さない
 - 依存のないPythonのスクリプト1本で動く
 
@@ -84,12 +84,16 @@ python3 scripts/review.py --dry-run --diff-file /tmp/pr.diff --target .
 python3 -m unittest discover -s tests
 ```
 
+## プロンプト
+
+`prompts/`のファイルは、[harness](https://github.com/knk1313/harness)の`diff-review`スキルを、APIを1回呼ぶ形に合わせて直したものである。AIだけが読むため、英語で書く。レビューの本文は日本語で出る。
+
 ## 構成
 
 ```text
 .github/workflows/review.yml  再利用のワークフロー
 scripts/review.py             差分を集め、APIを呼び、レビューを投稿する
-prompts/system.md             レビュアーへの指示（見る範囲、重要度、出力の形）
-prompts/default-review.md     REVIEW.mdがないときの基準
+prompts/system.md             レビュアーへの指示（見る範囲、重大度、手順、出力の形）
+prompts/default-review.md     REVIEW.mdがないときの基準（レビューの観点）
 examples/caller.yml           対象のリポジトリに置くワークフローの例
 ```
