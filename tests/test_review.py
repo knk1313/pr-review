@@ -40,6 +40,19 @@ class SplitDiffTest(unittest.TestCase):
         paths = [p for p, _ in review.split_diff(DIFF)]
         self.assertEqual(paths, ["src/app.ts", "package-lock.json", "web/dist/main.js"])
 
+    def test_japanese_file_names_are_readable(self):
+        # GitHub は、日本語のファイル名を引用符と8進数で返す
+        name = "".join(f"\\{b:03o}" for b in "日本語".encode())
+        diff = (
+            f'diff --git "a/docs/{name}.md" "b/docs/{name}.md"\n--- "a/docs/{name}.md"\n+++ "b/docs/{name}.md"\n'
+            '@@ -1 +1 @@\n-a\n+print("\\346")\n'
+            f'diff --git "a/dist/{name}.js" "b/dist/{name}.js"\n@@ -1 +1 @@\n-x\n+y\n'
+        )
+        kept, skipped = review.build_diff(diff, 100_000)
+        self.assertIn("+++ b/docs/日本語.md\n", kept)
+        self.assertIn('+print("\\346")\n', kept)  # 差分の中身は変えない
+        self.assertEqual(skipped, ["dist/日本語.js（除外の対象）"])
+
 
 class ExcludedTest(unittest.TestCase):
     def test_lockfile_and_dist_are_excluded(self):
@@ -80,6 +93,17 @@ class RequestFailedTest(unittest.TestCase):
         self.assertEqual(caught.exception.status, 406)
         # 捕まえなければ、これまでどおり SystemExit として止まる
         self.assertIsInstance(caught.exception, SystemExit)
+
+
+class ResponseEncodingTest(unittest.TestCase):
+    def test_diff_with_non_utf8_file_is_read(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {"Content-Type": "application/vnd.github.diff; charset=utf-8"}
+        response.read.return_value = "+名前,住所\n".encode("shift_jis") + "+次の行\n".encode()
+        with mock.patch.object(review.urllib.request, "urlopen", return_value=response):
+            text = review.request("GET", "https://example.invalid", {})
+        self.assertIn("+次の行\n", text)
 
 
 class TooLargeDiffTest(unittest.TestCase):
