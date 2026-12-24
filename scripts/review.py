@@ -11,6 +11,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -72,7 +73,8 @@ def request(method: str, url: str, headers: dict, body: dict | None = None, retr
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=300) as res:
-                raw = res.read().decode()
+                # 差分には Shift_JIS などのファイルがそのまま入るので、UTF-8 として読めない文字は置き換える
+                raw = res.read().decode(errors="replace")
                 ctype = res.headers.get("Content-Type", "")
                 return json.loads(raw) if "json" in ctype else raw
         except urllib.error.HTTPError as e:
@@ -121,10 +123,22 @@ class GitHub:
 # ---------- 入力を集める ----------
 
 
+QUOTED_NAME = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def unquote_name(m: re.Match) -> str:
+    """git が "b/\\346\\227\\245.md" の形で書いた日本語などのファイル名を、元の文字に戻す。"""
+    return m[1].encode("ascii", "backslashreplace").decode("unicode_escape").encode("latin-1", "replace").decode(errors="replace")
+
+
 def split_diff(diff: str) -> list[tuple[str, str]]:
     """unified diff をファイルごとに分け、(パス, 差分) の並びにする。"""
-    files, current, path = [], [], None
+    files, current, path, header = [], [], None, False
     for line in diff.splitlines(keepends=True):
+        if line.startswith(("diff --git ", "@@")):
+            header = line.startswith("diff")
+        if header:
+            line = QUOTED_NAME.sub(unquote_name, line)
         if line.startswith("diff --git "):
             if current:
                 files.append((path or "", "".join(current)))
